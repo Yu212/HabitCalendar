@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,11 +37,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,9 +55,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yu212.habitcalendar.data.CalendarEntity
 import com.yu212.habitcalendar.ui.theme.AccentCompletion
 import com.yu212.habitcalendar.ui.theme.AccentWeekHighlight
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.Year
 import java.time.YearMonth
+import java.time.temporal.ChronoUnit
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,13 +69,32 @@ fun HabitApp(viewModel: HabitViewModel) {
     val scope = rememberCoroutineScope()
     val calendars by viewModel.calendars.collectAsStateWithLifecycle()
     val selectedCalendar by viewModel.selectedCalendar.collectAsStateWithLifecycle()
+    val selectedCalendarId by viewModel.selectedCalendarId.collectAsStateWithLifecycle()
     val visibleMonth by viewModel.visibleMonth.collectAsStateWithLifecycle()
-    val gridCompletions by viewModel.gridCompletions.collectAsStateWithLifecycle()
-    val monthCompletionCount by viewModel.monthCompletionCount.collectAsStateWithLifecycle()
-    val yearCompletionCount by viewModel.yearCompletionCount.collectAsStateWithLifecycle()
 
     var showAddDialog by remember { mutableStateOf(false) }
     var calendarToDelete by remember { mutableStateOf<CalendarEntity?>(null) }
+
+    val baseMonth = remember { YearMonth.now() }
+    val basePage = remember { 5000 }
+    val pagerState = rememberPagerState(
+        initialPage = basePage,
+        pageCount = { 10000 }
+    )
+
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage }.collectLatest { page ->
+            val month = baseMonth.plusMonths((page - basePage).toLong())
+            viewModel.setVisibleMonth(month)
+        }
+    }
+
+    LaunchedEffect(visibleMonth) {
+        val target = basePage + ChronoUnit.MONTHS.between(baseMonth, visibleMonth).toInt()
+        if (target != pagerState.currentPage) {
+            pagerState.animateScrollToPage(target)
+        }
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -79,6 +105,7 @@ fun HabitApp(viewModel: HabitViewModel) {
                     selectedCalendarId = selectedCalendar?.id,
                     onSelect = {
                         viewModel.selectCalendar(it)
+                        scope.launch { drawerState.close() }
                     },
                     onAdd = { showAddDialog = true },
                     onDelete = { calendarToDelete = it }
@@ -101,26 +128,72 @@ fun HabitApp(viewModel: HabitViewModel) {
                 )
             }
         ) { padding ->
-            Column(
+            HorizontalPager(
+                state = pagerState,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                StatsRow(
-                    month = visibleMonth,
-                    monthCompletionCount = monthCompletionCount,
-                    yearCompletionCount = yearCompletionCount,
-                    yearDayCount = viewModel.yearDayCount()
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                WeekdayRow()
-                Spacer(modifier = Modifier.height(4.dp))
-                CalendarGrid(
-                    month = visibleMonth,
-                    completions = gridCompletions,
-                    onToggle = { viewModel.toggleCompletion(it) }
-                )
+            ) { page ->
+                val pageMonth = baseMonth.plusMonths((page - basePage).toLong())
+                val calendarId = selectedCalendarId
+
+                if (calendarId == null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        StatsRow(
+                            month = pageMonth,
+                            monthCompletionCount = 0,
+                            yearCompletionCount = 0,
+                            yearDayCount = if (Year.isLeap(pageMonth.year.toLong())) 366 else 365
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        WeekdayRow()
+                    }
+                    return@HorizontalPager
+                }
+
+                val grid = remember(pageMonth) { generateMonthGrid(pageMonth) }
+                val gridCompletions by viewModel
+                    .completionsInRangeFlow(calendarId, grid.first().date, grid.last().date)
+                    .collectAsStateWithLifecycle(initialValue = emptyList())
+                val monthCompletions by viewModel
+                    .completionsInRangeFlow(calendarId, pageMonth.atDay(1), pageMonth.atEndOfMonth())
+                    .collectAsStateWithLifecycle(initialValue = emptyList())
+                val yearCompletions by viewModel
+                    .completionsInRangeFlow(
+                        calendarId,
+                        LocalDate.of(pageMonth.year, 1, 1),
+                        LocalDate.of(pageMonth.year, 12, 31)
+                    )
+                    .collectAsStateWithLifecycle(initialValue = emptyList())
+
+                val gridCompletionSet = remember(gridCompletions) {
+                    gridCompletions.map { LocalDate.parse(it.date) }.toSet()
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    StatsRow(
+                        month = pageMonth,
+                        monthCompletionCount = monthCompletions.size,
+                        yearCompletionCount = yearCompletions.size,
+                        yearDayCount = if (Year.isLeap(pageMonth.year.toLong())) 366 else 365
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    WeekdayRow()
+                    Spacer(modifier = Modifier.height(4.dp))
+                    CalendarGrid(
+                        month = pageMonth,
+                        completions = gridCompletionSet,
+                        onToggle = { viewModel.toggleCompletion(it) }
+                    )
+                }
             }
         }
     }

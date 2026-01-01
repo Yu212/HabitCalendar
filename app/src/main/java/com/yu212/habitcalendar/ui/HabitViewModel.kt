@@ -3,6 +3,7 @@ package com.yu212.habitcalendar.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yu212.habitcalendar.data.CalendarEntity
+import com.yu212.habitcalendar.data.CompletionEntity
 import com.yu212.habitcalendar.data.HabitRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharingStarted
@@ -91,6 +92,14 @@ class HabitViewModel(private val repository: HabitRepository) : ViewModel() {
     fun toggleCompletion(date: LocalDate) {
         val calendarId = selectedCalendarId.value ?: return
         viewModelScope.launch { repository.toggleCompletion(calendarId, date) }
+    }
+
+    fun completionsInRangeFlow(
+        calendarId: Long,
+        start: LocalDate,
+        end: LocalDate
+    ): kotlinx.coroutines.flow.Flow<List<CompletionEntity>> {
+        return repository.completionsInRange(calendarId, start, end)
     }
 
     fun moveMonth(delta: Long) {
